@@ -126,24 +126,9 @@ func vulnerabilityReportHandler(filter vulnFilterFunc, stream vulnerabilityStrea
 			writeError(w, http.StatusBadRequest, "Invalid format (expected csv)")
 			return
 		}
-		scope, ok := parseScope(q.Get("scope"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "Invalid scope (expected direct, transitive, root or unknown)")
-			return
-		}
-		exploitOnly, ok := parseExploit(q.Get("exploit"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, invalidExploitMsg)
-			return
-		}
-		source, ok := parseSource(q.Get("source"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "Invalid source (expected private or osv)")
-			return
-		}
-		remStatus, ok := parseRemediationStatus(q.Get("status"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, invalidStatusMsg)
+		lf, lfStatus, lfMsg := parseVulnListingFilters(q)
+		if lfStatus != 0 {
+			writeError(w, lfStatus, lfMsg)
 			return
 		}
 
@@ -152,11 +137,12 @@ func vulnerabilityReportHandler(filter vulnFilterFunc, stream vulnerabilityStrea
 			writeError(w, status, msg)
 			return
 		}
-		f.ExploitAvailable = exploitOnly
-		f.Source = source
-		f.Status = remStatus
+		f.Reachability = lf.reachability
+		f.ExploitAvailable = lf.exploitAvailable
+		f.Source = lf.source
+		f.Status = lf.status
 
-		rows, err := stream(r.Context(), scope, f)
+		rows, err := stream(r.Context(), lf.scope, f)
 		if err != nil {
 			logRequestError(r, "ERROR: vulnerability report", err)
 			writeError(w, http.StatusInternalServerError, "Failed to export vulnerabilities")

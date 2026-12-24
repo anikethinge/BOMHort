@@ -175,6 +175,7 @@ func TestVulnerabilityReportRejectsBadParams(t *testing.T) {
 		"/api/v1/reports/vulnerabilities?format=pdf",
 		"/api/v1/reports/vulnerabilities?format=CSV",
 		"/api/v1/reports/vulnerabilities?format=csv&scope=indirect",
+		"/api/v1/reports/vulnerabilities?format=csv&reachability=bogus",
 		"/api/v1/reports/vulnerabilities?format=csv&exploit=yes",
 		"/api/v1/reports/vulnerabilities?format=csv&origin=invalid",
 		"/api/v1/reports/vulnerabilities?format=csv&min_cvss=11",
@@ -280,5 +281,22 @@ func TestVulnerabilityReportPassesSourceFilter(t *testing.T) {
 	h(recBad, httptest.NewRequest(http.MethodGet, "/api/v1/reports/vulnerabilities?format=csv&source=invalid%20name", nil))
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400 for invalid source", recBad.Code)
+	}
+}
+
+func TestVulnerabilityReportPassesReachabilityFilter(t *testing.T) {
+	for _, want := range []string{"reachable", "not_reachable", "unknown"} {
+		t.Run(want, func(t *testing.T) {
+			var got clickhouse.VulnFilter
+			h := vulnerabilityReportHandler(noParents, func(_ context.Context, _ string, f clickhouse.VulnFilter) (vulnerabilityRows, error) {
+				got = f
+				return &fakeVulnRows{}, nil
+			}, fixedNow)
+			rec := httptest.NewRecorder()
+			h(rec, httptest.NewRequest(http.MethodGet, "/api/v1/reports/vulnerabilities?format=csv&reachability="+want, nil))
+			if rec.Code != http.StatusOK || got.Reachability != want {
+				t.Fatalf("status %d, filter.Reachability = %q; want 200 and %q", rec.Code, got.Reachability, want)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -113,42 +114,53 @@ type vulnLister interface {
 	QueryVulnerabilities(ctx context.Context, page, pageSize uint64, scope string, filter clickhouse.VulnFilter) (*dto.PaginatedResponse[dto.VulnerabilityListItem], error)
 }
 
+type vulnListingFilters struct {
+	scope            string
+	reachability     string
+	exploitAvailable bool
+	source           string
+	status           string
+}
+
+// parseVulnListingFilters parses and validates the listing query parameters
+// shared by GET /api/v1/vulnerabilities and GET /api/v1/reports/vulnerabilities.
+func parseVulnListingFilters(q url.Values) (vulnListingFilters, int, string) {
+	var out vulnListingFilters
+	var ok bool
+	if out.scope, ok = parseScope(q.Get("scope")); !ok {
+		return out, http.StatusBadRequest, "Invalid scope (expected direct, transitive, root or unknown)"
+	}
+	if out.reachability, ok = parseReachability(q.Get("reachability")); !ok {
+		return out, http.StatusBadRequest, "Invalid reachability (expected reachable, not_reachable, or unknown)"
+	}
+	if out.exploitAvailable, ok = parseExploit(q.Get("exploit")); !ok {
+		return out, http.StatusBadRequest, invalidExploitMsg
+	}
+	if out.source, ok = parseSource(q.Get("source")); !ok {
+		return out, http.StatusBadRequest, "Invalid source (expected private or osv)"
+	}
+	if out.status, ok = parseRemediationStatus(q.Get("status")); !ok {
+		return out, http.StatusBadRequest, invalidStatusMsg
+	}
+	return out, 0, ""
+}
+
 // vulnListHandler serves a paginated vulnerability listing; preset pins the
 // filter dimension taken from the URL path (cluster or namespace routes).
 func vulnListHandler(chClient vulnLister, filter vulnFilterFunc, preset func(r *http.Request, f *clickhouse.VulnFilter) string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		page := parseUint64(r.URL.Query().Get("page"), 1)
 		pageSize := clampPageSize(parseUint64(r.URL.Query().Get("page_size"), 50))
-		scope, ok := parseScope(r.URL.Query().Get("scope"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "Invalid scope (expected direct, transitive, root or unknown)")
-			return
-		}
-		reachability, ok := parseReachability(r.URL.Query().Get("reachability"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "Invalid reachability (expected reachable, not_reachable, or unknown)")
-			return
-		}
-		exploitOnly, ok := parseExploit(r.URL.Query().Get("exploit"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, invalidExploitMsg)
-			return
-		}
-		source, ok := parseSource(r.URL.Query().Get("source"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "Invalid source (expected private or osv)")
-			return
-		}
-		remStatus, ok := parseRemediationStatus(r.URL.Query().Get("status"))
-		if !ok {
-			writeError(w, http.StatusBadRequest, invalidStatusMsg)
+		lf, lfStatus, lfMsg := parseVulnListingFilters(r.URL.Query())
+		if lfStatus != 0 {
+			writeError(w, lfStatus, lfMsg)
 			return
 		}
 		f, status, msg := filter(r)
-		f.Reachability = reachability
-		f.ExploitAvailable = exploitOnly
-		f.Source = source
-		f.Status = remStatus
+		f.Reachability = lf.reachability
+		f.ExploitAvailable = lf.exploitAvailable
+		f.Source = lf.source
+		f.Status = lf.status
 		if status == 0 && preset != nil {
 			if msg = preset(r, &f); msg != "" {
 				status = http.StatusBadRequest
@@ -159,7 +171,7 @@ func vulnListHandler(chClient vulnLister, filter vulnFilterFunc, preset func(r *
 			return
 		}
 
-		resp, err := chClient.QueryVulnerabilities(r.Context(), page, pageSize, scope, f)
+		resp, err := chClient.QueryVulnerabilities(r.Context(), page, pageSize, lf.scope, f)
 		if err != nil {
 			logRequestError(r, "ERROR: list vulnerabilities", err)
 			writeError(w, http.StatusInternalServerError, "Failed to fetch vulnerabilities")
